@@ -1,12 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
+import './App.css';
 
-axios.defaults.withCredentials = true;
-
-// Backend URL configuration from Environment Variable or fallback to localhost
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
-
-const OBJECTS = ['Account', 'Contact', 'Opportunity', 'Lead', 'Case'];
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'https://salesforce-object-manager-1.onrender.com';
 
 function App() {
   const [authenticated, setAuthenticated] = useState(false);
@@ -15,182 +11,219 @@ function App() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
-  const [recordName, setRecordName] = useState('');
-  const [editingRecord, setEditingRecord] = useState(null);
 
+  // Form State for Create / Edit
+  const [formData, setFormData] = useState({});
+  const [editingId, setEditingId] = useState(null);
+
+  // 1. Check Authentication Status
   useEffect(() => {
-    axios.get(`${API_BASE_URL}/api/status`)
+    axios.get(`${BACKEND_URL}/api/status`, { withCredentials: true })
       .then(res => setAuthenticated(res.data.authenticated))
       .catch(() => setAuthenticated(false));
   }, []);
 
-  // Helper function to get record display name based on Object Type
-  const getRecordDisplayName = (rec, objType) => {
-    if (!rec) return 'Unnamed Record';
-    if (objType === 'Case') {
-      return rec.Subject || rec.CaseNumber || rec.Name || 'Case #' + rec.Id;
-    }
-    return rec.Name || rec.Subject || rec.LastName || 'Unnamed Record';
-  };
-
-  const fetchRecords = async (pageNum, isNewObject = false) => {
+  // 2. Fetch Records with Pagination
+  const fetchRecords = useCallback(async (objName, pageNum, isNewObject = false) => {
     if (loading) return;
     setLoading(true);
     try {
-      const res = await axios.get(`${API_BASE_URL}/api/records/${selectedObject}?page=${pageNum}`);
-      if (res.data.length < 20) setHasMore(false);
-      
-      if (isNewObject) {
-        setRecords(res.data);
-      } else {
-        setRecords(prev => [...prev, ...res.data]);
+      const res = await axios.get(`${BACKEND_URL}/api/records/${objName}?page=${pageNum}`, { withCredentials: true });
+      if (res.data.length < 20) {
+        setHasMore(false);
       }
+      setRecords(prev => isNewObject ? res.data : [...prev, ...res.data]);
     } catch (err) {
-      console.error(err);
+      console.error('Error fetching records:', err);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  };
+  }, [loading]);
 
   useEffect(() => {
     if (authenticated) {
       setPage(1);
       setHasMore(true);
-      setRecords([]); // Clear old records immediately on object change
-      fetchRecords(1, true);
+      fetchRecords(selectedObject, 1, true);
     }
   }, [selectedObject, authenticated]);
 
-  const handleScroll = (e) => {
-    const { scrollTop, clientHeight, scrollHeight } = e.target;
-    if (scrollHeight - scrollTop <= clientHeight + 10 && hasMore && !loading) {
-      const nextPage = page + 1;
-      setPage(nextPage);
-      fetchRecords(nextPage);
-    }
+  // 3. Infinite Scroll Effect (Scroll End Pagination)
+  useEffect(() => {
+    const handleScroll = () => {
+      if (window.innerHeight + document.documentElement.scrollTop >= document.documentElement.offsetHeight - 100) {
+        if (!loading && hasMore) {
+          setPage(prevPage => {
+            const nextPage = prevPage + 1;
+            fetchRecords(selectedObject, nextPage, false);
+            return nextPage;
+          });
+        }
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll);
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [selectedObject, loading, hasMore, fetchRecords]);
+
+  // Handle Login
+  const handleLogin = () => {
+    window.location.href = `${BACKEND_URL}/auth/login`;
   };
 
-  const handleCreateOrUpdate = async (e) => {
+  // Handle Input Changes
+  const handleInputChange = (e) => {
+    setFormData({ ...formData, [e.target.name]: e.target.value });
+  };
+
+  // Create or Update Record
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!recordName.trim()) return;
-
-    // Build payload according to selected object
-    let payload = {};
-    if (selectedObject === 'Case') {
-      payload = { Subject: recordName };
-    } else if (selectedObject === 'Contact' || selectedObject === 'Lead') {
-      payload = { LastName: recordName };
-    } else {
-      payload = { Name: recordName };
-    }
-
     try {
-      if (editingRecord) {
-        await axios.put(`${API_BASE_URL}/api/records/${selectedObject}/${editingRecord.Id}`, payload);
-        setRecords(records.map(r => r.Id === editingRecord.Id ? { ...r, ...payload } : r));
-        setEditingRecord(null);
+      if (editingId) {
+        await axios.put(`${BACKEND_URL}/api/records/${selectedObject}/${editingId}`, formData, { withCredentials: true });
+        alert('Record updated successfully!');
       } else {
-        const res = await axios.post(`${API_BASE_URL}/api/records/${selectedObject}`, payload);
-        setRecords([{ Id: res.data.id, ...payload, CreatedDate: new Date().toISOString() }, ...records]);
+        await axios.post(`${BACKEND_URL}/api/records/${selectedObject}`, formData, { withCredentials: true });
+        alert('Record created successfully!');
       }
-      setRecordName('');
+      setFormData({});
+      setEditingId(null);
+      fetchRecords(selectedObject, 1, true);
     } catch (err) {
       alert('Operation failed: ' + err.message);
     }
   };
 
+  // Delete Record
   const handleDelete = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this record?')) return;
-    try {
-      await axios.delete(`${API_BASE_URL}/api/records/${selectedObject}/${id}`);
-      setRecords(records.filter(r => r.Id !== id));
-    } catch (err) {
-      alert('Delete failed: ' + err.message);
+    if (window.confirm('Are you sure you want to delete this record?')) {
+      try {
+        await axios.delete(`${BACKEND_URL}/api/records/${selectedObject}/${id}`, { withCredentials: true });
+        setRecords(records.filter(r => r.Id !== id));
+      } catch (err) {
+        alert('Delete failed: ' + err.message);
+      }
     }
+  };
+
+  // Edit Record Setup
+  const handleEdit = (record) => {
+    setEditingId(record.Id);
+    setFormData(record);
   };
 
   if (!authenticated) {
     return (
-      <div style={{ textAlign: 'center', marginTop: '100px', fontFamily: 'sans-serif' }}>
-        <h2>Salesforce Management Dashboard</h2>
-        <a href={`${API_BASE_URL}/auth/login`}>
-          <button style={{ padding: '12px 24px', fontSize: '16px', cursor: 'pointer', backgroundColor: '#0070d2', color: '#fff', border: 'none', borderRadius: '4px' }}>
-            Login with Salesforce
-          </button>
-        </a>
+      <div style={{ textAlign: 'center', marginTop: '100px' }}>
+        <h2>Salesforce Object Manager</h2>
+        <button onClick={handleLogin} style={{ padding: '10px 20px', fontSize: '16px', cursor: 'pointer' }}>
+          Login with Salesforce
+        </button>
       </div>
     );
   }
 
   return (
-    <div style={{ padding: '30px', fontFamily: 'sans-serif', maxWidth: '800px', margin: '0 auto' }}>
+    <div style={{ padding: '20px', fontFamily: 'Arial, sans-serif' }}>
       <h2>Salesforce Object Manager</h2>
-      
-      <div style={{ marginBottom: '20px', display: 'flex', gap: '10px' }}>
-        <select 
-          value={selectedObject} 
-          onChange={(e) => setSelectedObject(e.target.value)}
-          style={{ padding: '8px', fontSize: '16px' }}
-        >
-          {OBJECTS.map(obj => <option key={obj} value={obj}>{obj}</option>)}
+
+      {/* Object Selector Dropdown */}
+      <div style={{ marginBottom: '20px' }}>
+        <label><b>Select Object: </b></label>
+        <select value={selectedObject} onChange={(e) => setSelectedObject(e.target.value)} style={{ padding: '8px', fontSize: '14px' }}>
+          <option value="Account">Account</option>
+          <option value="Contact">Contact</option>
+          <option value="Opportunity">Opportunity</option>
+          <option value="Lead">Lead</option>
+          <option value="Case">Case</option>
         </select>
       </div>
 
-      <form onSubmit={handleCreateOrUpdate} style={{ marginBottom: '20px', display: 'flex', gap: '10px' }}>
-        <input 
-          type="text" 
-          placeholder={`Enter ${selectedObject} Name / Subject...`} 
-          value={recordName} 
-          onChange={(e) => setRecordName(e.target.value)}
-          style={{ flex: 1, padding: '8px', fontSize: '16px' }}
-        />
-        <button type="submit" style={{ padding: '8px 16px', backgroundColor: '#2e844a', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
-          {editingRecord ? 'Update' : 'Create'}
-        </button>
-        {editingRecord && (
-          <button type="button" onClick={() => { setEditingRecord(null); setRecordName(''); }} style={{ padding: '8px 16px' }}>
-            Cancel
-          </button>
+      {/* Dynamic Form for Create / Edit */}
+      <form onSubmit={handleSubmit} style={{ marginBottom: '30px', background: '#f5f5f5', padding: '15px', borderRadius: '5px' }}>
+        <h4>{editingId ? `Edit ${selectedObject}` : `Create New ${selectedObject}`}</h4>
+        {selectedObject === 'Account' && (
+          <>
+            <input name="Name" placeholder="Account Name" value={formData.Name || ''} onChange={handleInputChange} required />
+            <input name="Type" placeholder="Type" value={formData.Type || ''} onChange={handleInputChange} />
+            <input name="Industry" placeholder="Industry" value={formData.Industry || ''} onChange={handleInputChange} />
+            <input name="Phone" placeholder="Phone" value={formData.Phone || ''} onChange={handleInputChange} />
+            <input name="Rating" placeholder="Rating" value={formData.Rating || ''} onChange={handleInputChange} />
+          </>
         )}
+        {selectedObject === 'Contact' && (
+          <>
+            <input name="LastName" placeholder="Last Name" value={formData.LastName || ''} onChange={handleInputChange} required />
+            <input name="FirstName" placeholder="First Name" value={formData.FirstName || ''} onChange={handleInputChange} />
+            <input name="Email" placeholder="Email" value={formData.Email || ''} onChange={handleInputChange} />
+            <input name="Phone" placeholder="Phone" value={formData.Phone || ''} onChange={handleInputChange} />
+            <input name="Department" placeholder="Department" value={formData.Department || ''} onChange={handleInputChange} />
+          </>
+        )}
+        {selectedObject === 'Opportunity' && (
+          <>
+            <input name="Name" placeholder="Opportunity Name" value={formData.Name || ''} onChange={handleInputChange} required />
+            <input name="StageName" placeholder="Stage Name" value={formData.StageName || ''} onChange={handleInputChange} required />
+            <input name="CloseDate" type="date" value={formData.CloseDate || ''} onChange={handleInputChange} required />
+            <input name="Amount" placeholder="Amount" value={formData.Amount || ''} onChange={handleInputChange} />
+            <input name="Probability" placeholder="Probability (%)" value={formData.Probability || ''} onChange={handleInputChange} />
+          </>
+        )}
+        {selectedObject === 'Lead' && (
+          <>
+            <input name="LastName" placeholder="Last Name" value={formData.LastName || ''} onChange={handleInputChange} required />
+            <input name="Company" placeholder="Company" value={formData.Company || ''} onChange={handleInputChange} required />
+            <input name="Status" placeholder="Status" value={formData.Status || ''} onChange={handleInputChange} />
+            <input name="Email" placeholder="Email" value={formData.Email || ''} onChange={handleInputChange} />
+            <input name="Phone" placeholder="Phone" value={formData.Phone || ''} onChange={handleInputChange} />
+          </>
+        )}
+        {selectedObject === 'Case' && (
+          <>
+            <input name="Subject" placeholder="Subject" value={formData.Subject || ''} onChange={handleInputChange} required />
+            <input name="Status" placeholder="Status" value={formData.Status || ''} onChange={handleInputChange} />
+            <input name="Priority" placeholder="Priority" value={formData.Priority || ''} onChange={handleInputChange} />
+            <input name="Origin" placeholder="Origin" value={formData.Origin || ''} onChange={handleInputChange} />
+          </>
+        )}
+        <button type="submit" style={{ marginLeft: '10px', padding: '5px 15px' }}>{editingId ? 'Update' : 'Create'}</button>
+        {editingId && <button onClick={() => { setEditingId(null); setFormData({}); }} style={{ marginLeft: '5px' }}>Cancel</button>}
       </form>
 
-      <div 
-        onScroll={handleScroll} 
-        style={{ height: '400px', overflowY: 'auto', border: '1px solid #ccc', borderRadius: '4px', padding: '10px' }}
-      >
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr style={{ borderBottom: '2px solid #ddd', textAlign: 'left' }}>
-              <th style={{ padding: '8px' }}>Record Name / Subject</th>
-              <th style={{ padding: '8px' }}>Actions</th>
+      {/* Dynamic Records Table showing 5 Fields */}
+      <table border="1" cellPadding="10" cellSpacing="0" style={{ width: '100%', textIndent: 'left', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr style={{ background: '#eaeaea' }}>
+            {selectedObject === 'Account' && <><th>Name</th><th>Type</th><th>Industry</th><th>Phone</th><th>Rating</th></>}
+            {selectedObject === 'Contact' && <><th>Name</th><th>Email</th><th>Phone</th><th>Title</th><th>Department</th></>}
+            {selectedObject === 'Opportunity' && <><th>Name</th><th>Stage</th><th>Amount</th><th>Close Date</th><th>Probability</th></>}
+            {selectedObject === 'Lead' && <><th>Name</th><th>Company</th><th>Status</th><th>Email</th><th>Phone</th></>}
+            {selectedObject === 'Case' && <><th>Case Number</th><th>Subject</th><th>Status</th><th>Priority</th><th>Origin</th></>}
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {records.map(record => (
+            <tr key={record.Id}>
+              {selectedObject === 'Account' && <><td>{record.Name}</td><td>{record.Type || '-'}</td><td>{record.Industry || '-'}</td><td>{record.Phone || '-'}</td><td>{record.Rating || '-'}</td></>}
+              {selectedObject === 'Contact' && <><td>{record.Name}</td><td>{record.Email || '-'}</td><td>{record.Phone || '-'}</td><td>{record.Title || '-'}</td><td>{record.Department || '-'}</td></>}
+              {selectedObject === 'Opportunity' && <><td>{record.Name}</td><td>{record.StageName || '-'}</td><td>{record.Amount || '-'}</td><td>{record.CloseDate || '-'}</td><td>{record.Probability || '-'}</td></>}
+              {selectedObject === 'Lead' && <><td>{record.Name}</td><td>{record.Company || '-'}</td><td>{record.Status || '-'}</td><td>{record.Email || '-'}</td><td>{record.Phone || '-'}</td></>}
+              {selectedObject === 'Case' && <><td>{record.CaseNumber}</td><td>{record.Subject || '-'}</td><td>{record.Status || '-'}</td><td>{record.Priority || '-'}</td><td>{record.Origin || '-'}</td></>}
+              <td>
+                <button onClick={() => handleEdit(record)}>Edit</button>
+                <button onClick={() => handleDelete(record.Id)} style={{ marginLeft: '5px', color: 'red' }}>Delete</button>
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {records.map(rec => (
-              <tr key={rec.Id} style={{ borderBottom: '1px solid #eee' }}>
-                <td style={{ padding: '8px' }}>{getRecordDisplayName(rec, selectedObject)}</td>
-                <td style={{ padding: '8px' }}>
-                  <button 
-                    onClick={() => { setEditingRecord(rec); setRecordName(getRecordDisplayName(rec, selectedObject)); }}
-                    style={{ marginRight: '8px', padding: '4px 8px', cursor: 'pointer' }}
-                  >
-                    Edit
-                  </button>
-                  <button 
-                    onClick={() => handleDelete(rec.Id)}
-                    style={{ padding: '4px 8px', color: 'red', cursor: 'pointer' }}
-                  >
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {loading && <p style={{ textAlign: 'center' }}>Loading more records...</p>}
-        {!hasMore && <p style={{ textAlign: 'center', color: '#888' }}>No more records available.</p>}
-      </div>
+          ))}
+        </tbody>
+      </table>
+
+      {loading && <p style={{ textAlign: 'center', marginTop: '10px' }}>Loading more records...</p>}
+      {!hasMore && <p style={{ textAlign: 'center', marginTop: '10px', color: '#777' }}>No more records to load.</p>}
     </div>
   );
 }
 
-export default App; 
+export default App;
