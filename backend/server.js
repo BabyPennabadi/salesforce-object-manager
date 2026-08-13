@@ -10,7 +10,6 @@ const app = express();
 
 app.use(express.json());
 
-// CORS Config - Vercel URL ని మరియు Localhost ని సపోర్ట్ చేస్తుంది
 const allowedOrigins = [
   'http://localhost:3000',
   process.env.FRONTEND_URL
@@ -27,7 +26,7 @@ app.use(cors({
   credentials: true
 }));
 
-app.set('trust proxy', 1); // Render లో సెషన్‌లు సరిగ్గా పనిచేయడానికి
+app.set('trust proxy', 1); 
 
 app.use(session({
   secret: 'salesforce_secret_key',
@@ -83,7 +82,6 @@ app.get('/auth/callback', async (req, res) => {
     req.session.accessToken = access_token;
     req.session.instanceUrl = instance_url;
 
-    // Login అయ్యాక మీ Vercel Frontend కి రీడైరెక్ట్ చేస్తుంది
     res.redirect(FRONTEND_URL);
   } catch (error) {
     console.error('OAuth Callback Error:', error.response?.data || error.message);
@@ -100,7 +98,7 @@ app.get('/api/status', (req, res) => {
   }
 });
 
-// Fetch Records Dynamic SOQL with Offset Pagination
+// Fetch Records Dynamic SOQL with 5 Fields & Offset Pagination
 app.get('/api/records/:object', async (req, res) => {
   if (!req.session.accessToken) return res.status(401).send('Unauthorized');
   
@@ -114,15 +112,23 @@ app.get('/api/records/:object', async (req, res) => {
   const limit = 20;
   const offset = (page - 1) * limit;
 
+  // Each object gets 5 distinct fields for assignment requirements
   let fields = 'Id, Name';
-  if (objectName === 'Case') {
-    fields = 'Id, Subject, CaseNumber';
-  } else if (objectName === 'Contact' || objectName === 'Lead') {
-    fields = 'Id, Name, LastName, FirstName';
+  
+  if (objectName === 'Account') {
+    fields = 'Id, Name, Type, Industry, Phone, Rating';
+  } else if (objectName === 'Contact') {
+    fields = 'Id, Name, Email, Phone, Title, Department';
+  } else if (objectName === 'Opportunity') {
+    fields = 'Id, Name, StageName, Amount, CloseDate, Probability';
+  } else if (objectName === 'Lead') {
+    fields = 'Id, Name, Company, Status, Email, Phone';
+  } else if (objectName === 'Case') {
+    fields = 'Id, CaseNumber, Subject, Status, Priority, Origin';
   }
 
   try {
-    const queryStr = `SELECT ${fields} FROM ${objectName} LIMIT ${limit} OFFSET ${offset}`;
+    const queryStr = `SELECT ${fields} FROM ${objectName} ORDER BY CreatedDate DESC LIMIT ${limit} OFFSET ${offset}`;
     const result = await conn.query(queryStr);
     res.json(result.records);
   } catch (err) {
