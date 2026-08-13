@@ -3,6 +3,9 @@ import axios from 'axios';
 
 axios.defaults.withCredentials = true;
 
+// Backend URL configuration from Environment Variable or fallback to localhost
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+
 const OBJECTS = ['Account', 'Contact', 'Opportunity', 'Lead', 'Case'];
 
 function App() {
@@ -16,7 +19,7 @@ function App() {
   const [editingRecord, setEditingRecord] = useState(null);
 
   useEffect(() => {
-    axios.get('http://localhost:5000/api/status')
+    axios.get(`${API_BASE_URL}/api/status`)
       .then(res => setAuthenticated(res.data.authenticated))
       .catch(() => setAuthenticated(false));
   }, []);
@@ -34,7 +37,7 @@ function App() {
     if (loading) return;
     setLoading(true);
     try {
-      const res = await axios.get(`http://localhost:5000/api/records/${selectedObject}?page=${pageNum}`);
+      const res = await axios.get(`${API_BASE_URL}/api/records/${selectedObject}?page=${pageNum}`);
       if (res.data.length < 20) setHasMore(false);
       
       if (isNewObject) {
@@ -82,11 +85,11 @@ function App() {
 
     try {
       if (editingRecord) {
-        await axios.put(`http://localhost:5000/api/records/${selectedObject}/${editingRecord.Id}`, payload);
+        await axios.put(`${API_BASE_URL}/api/records/${selectedObject}/${editingRecord.Id}`, payload);
         setRecords(records.map(r => r.Id === editingRecord.Id ? { ...r, ...payload } : r));
         setEditingRecord(null);
       } else {
-        const res = await axios.post(`http://localhost:5000/api/records/${selectedObject}`, payload);
+        const res = await axios.post(`${API_BASE_URL}/api/records/${selectedObject}`, payload);
         setRecords([{ Id: res.data.id, ...payload, CreatedDate: new Date().toISOString() }, ...records]);
       }
       setRecordName('');
@@ -98,7 +101,7 @@ function App() {
   const handleDelete = async (id) => {
     if (!window.confirm('Are you sure you want to delete this record?')) return;
     try {
-      await axios.delete(`http://localhost:5000/api/records/${selectedObject}/${id}`);
+      await axios.delete(`${API_BASE_URL}/api/records/${selectedObject}/${id}`);
       setRecords(records.filter(r => r.Id !== id));
     } catch (err) {
       alert('Delete failed: ' + err.message);
@@ -109,7 +112,7 @@ function App() {
     return (
       <div style={{ textAlign: 'center', marginTop: '100px', fontFamily: 'sans-serif' }}>
         <h2>Salesforce Management Dashboard</h2>
-        <a href="http://localhost:5000/auth/login">
+        <a href={`${API_BASE_URL}/auth/login`}>
           <button style={{ padding: '12px 24px', fontSize: '16px', cursor: 'pointer', backgroundColor: '#0070d2', color: '#fff', border: 'none', borderRadius: '4px' }}>
             Login with Salesforce
           </button>
