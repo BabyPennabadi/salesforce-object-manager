@@ -1,0 +1,166 @@
+const express = require('express');
+const cors = require('cors');
+const jsforce = require('jsforce');
+const session = require('express-session');
+const axios = require('axios');
+const crypto = require('crypto');
+require('dotenv').config();
+
+const app = express();
+
+app.use(express.json());
+app.use(cors({
+  origin: 'http://localhost:3000',
+  credentials: true
+}));
+
+app.use(session({
+  secret: 'salesforce_secret_key',
+  resave: false,
+  saveUninitialized: true,
+  cookie: { secure: false }
+}));
+
+// Auth Login Route
+app.get('/auth/login', (req, res) => {
+  const codeVerifier = crypto.randomBytes(32).toString('base64url');
+  req.session.codeVerifier = codeVerifier;
+
+  const codeChallenge = crypto
+    .createHash('sha256')
+    .update(codeVerifier)
+    .digest('base64url');
+
+  const clientId = process.env.SALESFORCE_CLIENT_ID;
+  const redirectUri = encodeURIComponent('http://localhost:5000/auth/callback');
+
+  const authUrl = `https://login.salesforce.com/services/oauth2/authorize?response_type=code&client_id=${clientId}&redirect_uri=${redirectUri}&scope=api&code_challenge=${codeChallenge}&code_challenge_method=S256`;
+  res.redirect(authUrl);
+});
+
+// Auth Callback Route
+app.get('/auth/callback', async (req, res) => {
+  const { code } = req.query;
+  const codeVerifier = req.session.codeVerifier;
+
+  try {
+    const response = await axios.post(
+      'https://login.salesforce.com/services/oauth2/token',
+      new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: process.env.SALESFORCE_CLIENT_ID,
+        client_secret: process.env.SALESFORCE_CLIENT_SECRET,
+        redirect_uri: 'http://localhost:5000/auth/callback',
+        code: code,
+        code_verifier: codeVerifier
+      }).toString(),
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+    );
+
+    const { access_token, instance_url } = response.data;
+    req.session.accessToken = access_token;
+    req.session.instanceUrl = instance_url;
+
+    res.redirect('http://localhost:3000');
+  } catch (error) {
+    console.error('OAuth Callback Error:', error.response?.data || error.message);
+    res.status(500).send('Authentication Failed');
+  }
+});
+
+// Check Session Status
+app.get('/api/status', (req, res) => {
+  if (req.session.accessToken) {
+    res.json({ authenticated: true });
+  } else {
+    res.json({ authenticated: false });
+  }
+});
+
+// Fetch Records Dynamic SOQL with Offset Pagination
+app.get('/api/records/:object', async (req, res) => {
+  if (!req.session.accessToken) return res.status(401).send('Unauthorized');
+  
+  const conn = new jsforce.Connection({
+    accessToken: req.session.accessToken,
+    instanceUrl: req.session.instanceUrl
+  });
+
+  const objectName = req.params.object;
+  const page = parseInt(req.query.page) || 1;
+  const limit = 20;
+  const offset = (page - 1) * limit;
+
+  // Dynamic Fields check for Salesforce Objects
+  let fields = 'Id, Name';
+  if (objectName === 'Case') {
+    fields = 'Id, Subject, CaseNumber';
+  } else if (objectName === 'Contact' || objectName === 'Lead') {
+    fields = 'Id, Name, LastName, FirstName';
+  }
+
+  try {
+    const queryStr = `SELECT ${fields} FROM ${objectName} LIMIT ${limit} OFFSET ${offset}`;
+    const result = await conn.query(queryStr);
+    res.json(result.records);
+  } catch (err) {
+    console.error('SOQL Query Error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create Record
+app.post('/api/records/:object', async (req, res) => {
+  if (!req.session.accessToken) return res.status(401).send('Unauthorized');
+  
+  const conn = new jsforce.Connection({
+    accessToken: req.session.accessToken,
+    instanceUrl: req.session.instanceUrl
+  });
+
+  try {
+    const result = await conn.sobject(req.params.object).create(req.body);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Update Record
+app.put('/api/records/:object/:id', async (req, res) => {
+  if (!req.session.accessToken) return res.status(401).send('Unauthorized');
+  
+  const conn = new jsforce.Connection({
+    accessToken: req.session.accessToken,
+    instanceUrl: req.session.instanceUrl
+  });
+
+  try {
+    const result = await conn.sobject(req.params.object).update({ Id: req.params.id, ...req.body });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete Record
+app.delete('/api/records/:object/:id', async (req, res) => {
+  if (!req.session.accessToken) return res.status(401).send('Unauthorized');
+  
+  const conn = new jsforce.Connection({
+    accessToken: req.session.accessToken,
+    instanceUrl: req.session.instanceUrl
+  });
+
+  try {
+    const result = await conn.sobject(req.params.object).destroy(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const PORT = 5000;
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
